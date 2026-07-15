@@ -1,0 +1,141 @@
+version: '3.8'
+
+services:
+  # ===== 核心中间层：对话编排服务 =====
+  orchestrator:
+    build:
+      context: ./services/orchestrator
+      dockerfile: Dockerfile
+    container_name: companion-orchestrator
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./configs:/data/configs:ro
+      - ./data/sqlite:/data/sqlite
+    environment:
+      - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
+      - MEMORY_URL=${MEMORY_URL:-http://memory:8001}
+      - EMOTION_URL=${EMOTION_URL:-http://emotion:8002}
+      - READING_URL=${READING_URL:-http://reading:8003}
+      - DEFAULT_MODEL=${DEFAULT_MODEL:-qwen3.5:9b-q4_K_M}
+      - DEFAULT_PERSONA=${DEFAULT_PERSONA:-}
+      - PERSONA_FILE=${PERSONA_FILE:-/data/configs/persona.txt}
+      - CLOUD_API_KEY=${CLOUD_API_KEY:-}
+      - CLOUD_API_URL=${CLOUD_API_URL:-}
+      - CLOUD_MODEL=${CLOUD_MODEL:-}
+    depends_on:
+      memory:
+        condition: service_healthy
+      emotion:
+        condition: service_healthy
+      reading:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
+  # ===== 记忆管理服务 =====
+  memory:
+    build:
+      context: ./services/memory
+      dockerfile: Dockerfile
+    container_name: companion-memory
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./data/chroma:/data/chroma
+      - ./data/sqlite:/data/sqlite
+    environment:
+      - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-nomic-embed-text}
+      - CHROMA_DATA_DIR=${CHROMA_DATA_DIR:-/data/chroma}
+      - SQLITE_DATA_DIR=${SQLITE_DATA_DIR:-/data/sqlite}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  # ===== 情绪管理服务 =====
+  emotion:
+    build:
+      context: ./services/emotion
+      dockerfile: Dockerfile
+    container_name: companion-emotion
+    ports:
+      - "8002:8002"
+    volumes:
+      - ./data/sqlite:/data/sqlite
+    environment:
+      - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
+      - SQLITE_DATA_DIR=${SQLITE_DATA_DIR:-/data/sqlite}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  # ===== 共读管理服务 =====
+  reading:
+    build:
+      context: ./services/reading
+      dockerfile: Dockerfile
+    container_name: companion-reading
+    ports:
+      - "8003:8003"
+    volumes:
+      - ./data/books:/data/books
+      - ./data/chroma:/data/chroma
+      - ./data/sqlite:/data/sqlite
+    environment:
+      - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-nomic-embed-text}
+      - EMOTION_URL=${EMOTION_URL:-http://emotion:8002}
+      - CHROMA_DATA_DIR=${CHROMA_DATA_DIR:-/data/chroma}
+      - SQLITE_DATA_DIR=${SQLITE_DATA_DIR:-/data/sqlite}
+      - BOOKS_DATA_DIR=${BOOKS_DATA_DIR:-/data/books}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8003/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  # ===== 前端：SillyTavern =====
+  sillytavern:
+    image: ghcr.io/sillytavern/sillytavern:latest
+    container_name: companion-sillytavern
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data/st_data:/home/node/app/data
+    depends_on:
+      orchestrator:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ===== 微信接入：AstrBot =====
+  astrbot:
+    image: astrbot/astrbot:latest
+    container_name: companion-astrbot
+    ports:
+      - "61801:61801"
+    volumes:
+      - ./data/astrbot_data:/app/data
+    environment:
+      - LLM_API_URL=http://orchestrator:5000/v1
+      - LLM_MODEL=${DEFAULT_MODEL:-qwen3.5:9b-q4_K_M}
+    depends_on:
+      orchestrator:
+        condition: service_healthy
+    profiles:
+      - wechat
+    restart: unless-stopped
